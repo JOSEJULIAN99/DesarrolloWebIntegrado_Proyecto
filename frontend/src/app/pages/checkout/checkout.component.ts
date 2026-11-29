@@ -448,15 +448,23 @@ export class CheckoutComponent implements AfterViewInit, OnDestroy {
     const urlParams = new URLSearchParams(window.location.search);
     const mpStatus = urlParams.get('status') || urlParams.get('collection_status');
     const mpPaymentId = urlParams.get('payment_id') || urlParams.get('collection_id');
+    // Mercado Pago devuelve el id del pedido que se pago (external_reference). Es la fuente fiable:
+    // el pedido guardado en localStorage puede ser de otro intento u otra cuenta del mismo navegador.
+    const mpExternalRef = (urlParams.get('external_reference') || '').trim();
+    const refValida = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(mpExternalRef);
 
     try {
       if (mpStatus !== 'approved' || !mpPaymentId) {
         throw new Error('Mercado Pago aun no confirma el pago. Completa el pago en la ventana de Mercado Pago.');
       }
-      if (!orderData || !orderData.pedido) {
+      const guardadoCoincide = !!orderData?.pedido && (!refValida || orderData.pedido.id === mpExternalRef);
+      const pedido = refValida ? { ...(guardadoCoincide ? orderData.pedido : {}), id: mpExternalRef } : orderData?.pedido;
+      if (!pedido || !pedido.id) {
         throw new Error('No se encontro el pedido pendiente en esta sesion.');
       }
-      await this.pedidoService.procesarPagoMercadoPago(orderData.pedido, { ...orderData.payInfo, mpPaymentId });
+      // Los datos de facturacion solo se reutilizan si pertenecen a ese mismo pedido.
+      const payInfo = guardadoCoincide ? orderData.payInfo : {};
+      await this.pedidoService.procesarPagoMercadoPago(pedido, { ...payInfo, mpPaymentId });
 
       localStorage.removeItem('pending_mp_order');
       this.notifications.showToast('¡Pago recibido con éxito!', 'success');
