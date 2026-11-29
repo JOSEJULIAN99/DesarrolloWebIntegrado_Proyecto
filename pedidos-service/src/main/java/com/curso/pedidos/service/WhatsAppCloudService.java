@@ -6,6 +6,7 @@ import com.curso.pedidos.entity.Notificacion;
 import com.curso.pedidos.entity.Pedido;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
@@ -35,6 +36,10 @@ public class WhatsAppCloudService {
     private final String token;
     private final String templateName;
 
+    /** whatsapp-service propio (whatsapp-web.js en el EC2): alternativa gratuita a Meta Cloud API. */
+    private RestClient servicioLocal;
+    private String servicioLocalUrl = "";
+
     public WhatsAppCloudService(
             @Value("${whatsapp.cloud.api.enabled:true}") boolean enabled,
             @Value("${whatsapp.cloud.api.base-url:https://graph.facebook.com}") String baseUrl,
@@ -53,6 +58,30 @@ public class WhatsAppCloudService {
         this.restClient = RestClient.builder()
                 .baseUrl(this.baseUrl)
                 .build();
+    }
+
+    @Autowired
+    public void configurarServicioLocal(
+            @Value("${whatsapp.local.url:${WHATSAPP_SERVICE_URL:}}") String url,
+            @Value("${security.internal-key:${INTERNAL_API_KEY:}}") String internalKey) {
+        this.servicioLocalUrl = url != null ? url.trim() : "";
+        if (servicioLocalUrl.isBlank()) {
+            this.servicioLocal = null;
+            return;
+        }
+        org.springframework.http.client.SimpleClientHttpRequestFactory timeouts =
+                new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        timeouts.setConnectTimeout(5000);
+        timeouts.setReadTimeout(30000);
+        RestClient.Builder builder = RestClient.builder().requestFactory(timeouts).baseUrl(servicioLocalUrl);
+        if (internalKey != null && !internalKey.isBlank()) {
+            builder.defaultHeader("X-Internal-Key", internalKey.trim());
+        }
+        this.servicioLocal = builder.build();
+    }
+
+    public boolean usaServicioLocal() {
+        return !isConfigurado() && servicioLocal != null;
     }
 
     public boolean isConfigurado() {
@@ -109,6 +138,10 @@ public class WhatsAppCloudService {
      */
     public boolean enviarMensajeTexto(String telefonoDestino, String mensaje, Notificacion notificacion) {
         String destino = formatearTelefono(telefonoDestino);
+
+        if (usaServicioLocal()) {
+            return enviarPorServicioLocal(destino, mensaje, notificacion);
+        }
 
         if (!isConfigurado()) {
             log.info("[WHATSAPP CLOUD API] ℹ️ Meta WhatsApp Cloud API no configurada (especifica WHATSAPP_PHONE_NUMBER_ID y WHATSAPP_API_TOKEN en application.properties). Mensaje preparado para: {}", destino);
@@ -177,6 +210,41 @@ public class WhatsAppCloudService {
             if (notificacion != null) {
                 notificacion.setEstado("FALLIDO");
                 notificacion.setUltimoError("Excepción al conectar con Meta: " + ex.getMessage());
+            }
+            return false;
+        }
+    }
+
+    /** Envia el texto por el whatsapp-service propio (POST /api/whatsapp/send con X-Internal-Key). */
+    boolean enviarPorServicioLocal(String destino, String mensaje, Notificacion notificacion) {
+        try {
+            servicioLocal.post()
+                    .uri("/api/whatsapp/send")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("phone", destino, "message", mensaje))
+                    .retrieve()
+                    .toBodilessEntity();
+            log.info("[WHATSAPP] Mensaje enviado por whatsapp-service a {}", destino);
+            if (notificacion != null) {
+                notificacion.setEstado("ENVIADO");
+                notificacion.setUltimoError(null);
+            }
+            return true;
+        } catch (RestClientResponseException ex) {
+            String detalle = ex.getStatusCode() + " " + ex.getResponseBodyAsString();
+            if (detalle.length() > 300) detalle = detalle.substring(0, 300);
+            String pista = ex.getStatusCode().value() == 503 ? " (falta vincular el telefono escaneando el QR)" : "";
+            log.error("[WHATSAPP] whatsapp-service no envio el mensaje a {}: {}{}", destino, detalle, pista);
+            if (notificacion != null) {
+                notificacion.setEstado("FALLIDO");
+                notificacion.setUltimoError("whatsapp-service " + detalle + pista);
+            }
+            return false;
+        } catch (Exception ex) {
+            log.error("[WHATSAPP] No se pudo contactar a whatsapp-service ({}): {}", servicioLocalUrl, ex.getMessage());
+            if (notificacion != null) {
+                notificacion.setEstado("FALLIDO");
+                notificacion.setUltimoError("whatsapp-service no disponible: " + ex.getMessage());
             }
             return false;
         }

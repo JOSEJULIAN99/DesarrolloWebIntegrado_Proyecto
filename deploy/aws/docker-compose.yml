@@ -10,6 +10,8 @@ services:
     env_file: .env
     environment:
       PORT: "8083"
+      # Notificaciones de matricula por el whatsapp-service de esta misma VM (gratis, vinculado por QR)
+      WHATSAPP_SERVICE_URL: "http://whatsapp-service:8085"
       JAVA_OPTS: "-Xmx400m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k"
     networks: [web]
 

@@ -16,6 +16,7 @@ import com.curso.pedidos.repository.PedidoRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -73,6 +74,17 @@ public class PedidoService {
     @Autowired(required = false)
     public void setTransactionManager(PlatformTransactionManager transactionManager) {
         this.transactionTemplate = transactionManager != null ? new TransactionTemplate(transactionManager) : null;
+    }
+
+    private String frontendUrl = "http://localhost:4200";
+
+    /** Base del frontend para los enlaces del WhatsApp (por defecto, la URL de retorno de Mercado Pago sin /checkout). */
+    @Autowired(required = false)
+    public void setFrontendUrl(@Value("${app.frontend-url:${MERCADOPAGO_BACK_URL:http://localhost:4200/checkout}}") String url) {
+        if (url == null || url.isBlank()) return;
+        String base = url.trim().replaceAll("/+$", "");
+        if (base.endsWith("/checkout")) base = base.substring(0, base.length() - "/checkout".length());
+        this.frontendUrl = base;
     }
 
     public WhatsAppCloudService getWhatsAppCloudService() {
@@ -754,15 +766,17 @@ public class PedidoService {
         }
         comprobanteRepository.save(guardado);
 
-        System.out.printf("[FACTURACION] Comprobante %s (%s-%06d) generado para la orden %s. Total: S/ %.2f. Correo: %s%n",
-                tipo, guardado.getSerie(), guardado.getNumeroCorrelativo(), pedido.getCodigoOrden(),
-                montoTotal, estudiante.getCorreo());
+        if ("ENVIADO".equals(guardado.getEstadoEmail())) {
+            System.out.printf("[FACTURACION] Comprobante %s (%s-%06d) generado y enviado para la orden %s. Total: S/ %.2f. Correo: %s%n",
+                    tipo, guardado.getSerie(), guardado.getNumeroCorrelativo(), pedido.getCodigoOrden(),
+                    montoTotal, estudiante.getCorreo());
+        }
     }
 
     private void enviarNotificacionWhatsApp(Pedido pedido, UsuarioDto estudiante, CursoDto curso) {
         String datosClase = obtenerDatosClase(curso);
-        String mensaje = String.format("🎉 Hola %s! Tu matrícula en el curso '%s' ha sido confirmada con éxito.\n\n📅 Horario: %s\n%s\n🔖 Código: %s\n🏛️ Acceso aula: http://localhost:4200/mis-cursos.html",
-                estudiante.getNombres(), curso.getTitulo(), curso.getHorario(), datosClase, pedido.getCodigoOrden());
+        String mensaje = String.format("🎉 Hola %s! Tu matrícula en el curso '%s' ha sido confirmada con éxito.\n\n📅 Horario: %s\n%s\n🔖 Código: %s\n🏛️ Acceso aula: %s/mis-cursos",
+                estudiante.getNombres(), curso.getTitulo(), curso.getHorario(), datosClase, pedido.getCodigoOrden(), frontendUrl);
 
         Notificacion notificacion = new Notificacion();
         notificacion.setPedidoId(pedido.getId());
