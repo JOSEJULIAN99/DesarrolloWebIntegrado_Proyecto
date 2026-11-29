@@ -233,7 +233,7 @@ class ReanudacionPagoTest {
 
         assertThat(p.getEstado()).isEqualTo(EstadoPedido.PAGADO);
         assertThat(p.getMpPaymentId()).isEqualTo("778");
-        assertThat(f.ultimoComprobante.getEstadoEmail()).isEqualTo("ERROR");
+        assertThat(f.ultimoComprobante.getEstadoEmail()).isEqualTo("FALLIDO");
     }
 
     // =============================================================== PENDIENTE_PAGO

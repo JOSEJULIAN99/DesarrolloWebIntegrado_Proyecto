@@ -742,14 +742,14 @@ public class PedidoService {
         // FastAPI owns PDF generation and its single email dispatch.
         // The remote service deduplicates by pedidoId, so a later retry is safe.
         // Un fallo del comprobante NO revierte el pago: Mercado Pago ya cobro y la matricula debe quedar
-        // registrada. El comprobante queda en ERROR para reenviarlo.
+        // registrada. El comprobante queda FALLIDO para reenviarlo.
         try {
             comprobanteClient.emitirYEnviarComprobante(pedido, estudiante, curso, tipo,
                     comprobante.getRucCliente(), comprobante.getRazonSocial());
             guardado.setEstadoEmail("ENVIADO");
         } catch (RemoteServiceException ex) {
-            guardado.setEstadoEmail("ERROR");
-            log.error("[FACTURACION] Pago de la orden {} aplicado, pero el comprobante no se pudo emitir: queda en ERROR para reenviarlo",
+            guardado.setEstadoEmail("FALLIDO");
+            log.error("[FACTURACION] Pago de la orden {} aplicado, pero el comprobante no se pudo emitir: queda FALLIDO para reenviarlo",
                     pedido.getCodigoOrden());
         }
         comprobanteRepository.save(guardado);
