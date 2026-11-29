@@ -1,5 +1,9 @@
+import base64
 import io
 import hashlib
+import logging
+import urllib.error
+import urllib.request
 import json
 import os
 import smtplib
@@ -139,21 +143,22 @@ def generar_pdf(datos: ComprobanteRequest, destino: Path) -> None:
     destino.write_bytes(buffer.getvalue())
 
 
-def enviar_correo(datos: ComprobanteRequest, pdf_path: Path) -> None:
-    host = os.getenv("SMTP_HOST")
-    port = int(os.getenv("SMTP_PORT", "587"))
-    username = os.getenv("SMTP_USERNAME")
-    password = os.getenv("SMTP_PASSWORD")
-    remitente = os.getenv("SMTP_FROM", username or "")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("comprobantes")
 
-    if not host or not username or not password or not remitente:
-        raise RuntimeError("Configuracion SMTP incompleta")
+BREVO_API_URL = os.getenv("BREVO_API_URL", "https://api.brevo.com/v3/smtp/email")
 
-    mensaje = EmailMessage()
-    mensaje["Subject"] = f"Constancia de pago {datos.codigoOrden}"
-    mensaje["From"] = remitente
-    mensaje["To"] = str(datos.correo)
-    mensaje.set_content(
+
+class EnvioRechazado(RuntimeError):
+    """El proveedor rechazo el correo con certeza: no se envio y se puede reintentar."""
+
+
+def asunto_correo(datos: ComprobanteRequest) -> str:
+    return f"Constancia de pago {datos.codigoOrden}"
+
+
+def cuerpo_correo(datos: ComprobanteRequest) -> str:
+    return (
         f"Hola {datos.estudiante},\n\n"
         f"Adjuntamos la constancia demostrativa de tu matricula en {datos.curso}.\n"
         f"Orden: {datos.codigoOrden}\nTotal: S/ {datos.monto:.2f}\n\n"
@@ -163,6 +168,71 @@ def enviar_correo(datos: ComprobanteRequest, pdf_path: Path) -> None:
            if datos.modalidad == "PRESENCIAL" else f"Enlace de clase: {datos.enlaceClase or 'Por confirmar'}\n")
         + "Este documento se genero como parte de una POC academica; no esta validado por SUNAT."
     )
+
+
+def enviar_correo(datos: ComprobanteRequest, pdf_path: Path) -> None:
+    # Railway (plan Hobby) bloquea SMTP saliente: con BREVO_API_KEY se envia por HTTPS.
+    if os.getenv("BREVO_API_KEY", "").strip():
+        enviar_correo_brevo(datos, pdf_path)
+    else:
+        enviar_correo_smtp(datos, pdf_path)
+
+
+def enviar_correo_brevo(datos: ComprobanteRequest, pdf_path: Path) -> None:
+    api_key = os.getenv("BREVO_API_KEY", "").strip()
+    remitente = (os.getenv("BREVO_SENDER_EMAIL") or os.getenv("SMTP_FROM") or "").strip()
+    nombre = os.getenv("BREVO_SENDER_NAME", "Plataforma de Cursos").strip() or "Plataforma de Cursos"
+    if not remitente:
+        raise EnvioRechazado("Falta BREVO_SENDER_EMAIL")
+
+    payload = {
+        "sender": {"name": nombre, "email": remitente},
+        "to": [{"email": str(datos.correo), "name": datos.estudiante}],
+        "subject": asunto_correo(datos),
+        "textContent": cuerpo_correo(datos),
+        "attachment": [{
+            "name": pdf_path.name,
+            "content": base64.b64encode(pdf_path.read_bytes()).decode("ascii"),
+        }],
+    }
+    peticion = urllib.request.Request(
+        BREVO_API_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"api-key": api_key, "accept": "application/json", "content-type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(peticion, timeout=20) as respuesta:
+            cuerpo = respuesta.read(500).decode("utf-8", "replace")
+            log.info("[BREVO] Correo de la orden %s aceptado: %s", datos.codigoOrden, cuerpo)
+    except urllib.error.HTTPError as error:
+        detalle = error.read(500).decode("utf-8", "replace").replace(api_key, "***")
+        log.error("[BREVO] HTTP %s al enviar la orden %s: %s", error.code, datos.codigoOrden, detalle)
+        if 400 <= error.code < 500:
+            # 4xx: Brevo no acepto el mensaje (clave, remitente sin verificar, IP no autorizada...).
+            raise EnvioRechazado(f"Brevo rechazo el envio (HTTP {error.code})") from None
+        raise RuntimeError(f"Brevo respondio HTTP {error.code}") from None
+    except urllib.error.URLError as error:
+        # Sin respuesta: el resultado es incierto y no se reintenta automaticamente.
+        log.error("[BREVO] Sin respuesta al enviar la orden %s: %s", datos.codigoOrden, error.reason)
+        raise RuntimeError("Brevo no respondio") from None
+
+
+def enviar_correo_smtp(datos: ComprobanteRequest, pdf_path: Path) -> None:
+    host = os.getenv("SMTP_HOST")
+    port = int(os.getenv("SMTP_PORT", "587"))
+    username = os.getenv("SMTP_USERNAME")
+    password = os.getenv("SMTP_PASSWORD")
+    remitente = os.getenv("SMTP_FROM", username or "")
+
+    if not host or not username or not password or not remitente:
+        raise EnvioRechazado("Configuracion de correo incompleta")
+
+    mensaje = EmailMessage()
+    mensaje["Subject"] = asunto_correo(datos)
+    mensaje["From"] = remitente
+    mensaje["To"] = str(datos.correo)
+    mensaje.set_content(cuerpo_correo(datos))
     mensaje.add_attachment(
         pdf_path.read_bytes(),
         maintype="application",
@@ -176,11 +246,6 @@ def enviar_correo(datos: ComprobanteRequest, pdf_path: Path) -> None:
         servidor.ehlo()
         servidor.login(username, password)
         servidor.send_message(mensaje)
-
-
-@app.get("/health")
-def health():
-    return {"status": "UP", "service": "comprobantes-service"}
 
 
 @app.post("/api/comprobantes/enviar", response_model=ComprobanteResponse, dependencies=[Depends(require_internal_key)])
@@ -212,6 +277,12 @@ def crear_y_enviar_comprobante(datos: ComprobanteRequest):
             raise HTTPException(status_code=409, detail="PDF anterior sin estado de envio; requiere conciliacion")
         generar_pdf(datos, pdf_path)
         enviar_correo(datos, pdf_path)
+    except EnvioRechazado as error:
+        # Rechazo seguro (no se envio nada): se libera el pedido para reintentar luego.
+        log.error("[COMPROBANTES] Correo de la orden %s no enviado: %s", datos.codigoOrden, error)
+        pdf_path.unlink(missing_ok=True)
+        state_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=502, detail="No se pudo enviar el comprobante; puede reintentarse") from None
     except (OSError, RuntimeError, ValueError, smtplib.SMTPException):
         # Preserve EN_PROCESO: SMTP may have accepted the message before a timeout.
         raise HTTPException(status_code=502, detail="No se pudo confirmar el envio del comprobante; requiere conciliacion") from None
