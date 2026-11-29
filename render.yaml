@@ -1,0 +1,92 @@
+# Blueprint de Render para desplegar auth-service y/o cursos-service desde GitHub.
+# Uso: Render Dashboard -> New -> Blueprint -> seleccionar este repositorio.
+# Nota: En el plan Free (750 h/mes por cuenta), se recomienda 1 servicio por cuenta de Render
+#       y un cron de ping cada 10 min a /actuator/health (ver MANUAL_DESPLIEGUE_EQUIPO.md).
+services:
+  - type: web
+    name: dwi-auth-service
+    runtime: docker
+    plan: free
+    region: ohio
+    dockerfilePath: ./auth-service/Dockerfile
+    dockerContext: .
+    healthCheckPath: /actuator/health
+    autoDeploy: true
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: prod
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: SPRING_JPA_HIBERNATE_DDL_AUTO
+        value: none
+      - key: HTTP_CLIENT_CONNECT_TIMEOUT_MS
+        value: "10000"
+      - key: HTTP_CLIENT_READ_TIMEOUT_MS
+        value: "30000"
+      - key: JAVA_OPTS
+        value: "-Xmx300m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k"
+      - key: JWT_SECRET
+        sync: false
+      - key: INTERNAL_API_KEY
+        sync: false
+      - key: DB_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: WHATSAPP_SERVICE_URL
+        sync: false
+      - key: SPRING_MAIL_HOST
+        value: smtp.gmail.com
+      - key: SPRING_MAIL_PORT
+        value: "587"
+      - key: SPRING_MAIL_USERNAME
+        sync: false
+      - key: SPRING_MAIL_PASSWORD
+        sync: false
+
+  - type: web
+    name: dwi-cursos-service
+    runtime: docker
+    plan: free
+    region: ohio
+    dockerfilePath: ./cursos-service/Dockerfile
+    dockerContext: .
+    healthCheckPath: /actuator/health
+    autoDeploy: true
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: prod
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: SPRING_JPA_HIBERNATE_DDL_AUTO
+        value: none
+      - key: HTTP_CLIENT_CONNECT_TIMEOUT_MS
+        value: "10000"
+      - key: HTTP_CLIENT_READ_TIMEOUT_MS
+        value: "30000"
+      - key: JAVA_OPTS
+        value: "-Xmx300m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k"
+      - key: JWT_SECRET
+        sync: false
+      - key: INTERNAL_API_KEY
+        sync: false
+      - key: DB_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: AUTH_SERVICE_URL
+        sync: false
+      - key: PEDIDOS_SERVICE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: aula-materiales
+      - key: CERTIFICADOS_URL_VERIFICACION
+        sync: false

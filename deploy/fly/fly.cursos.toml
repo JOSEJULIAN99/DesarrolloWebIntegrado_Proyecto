@@ -1,0 +1,42 @@
+# Plantilla opcional para desplegar cursos-service en Fly.io como 5ta nube backend.
+# Uso desde la RAIZ del repositorio:
+#   fly launch --config deploy/fly/fly.cursos.toml --no-deploy
+#   fly secrets set JWT_SECRET=... INTERNAL_API_KEY=... DB_URL=... DB_USERNAME=... DB_PASSWORD=... \
+#     AUTH_SERVICE_URL=... PEDIDOS_SERVICE_URL=... SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... \
+#     CERTIFICADOS_URL_VERIFICACION=https://<sitio>.netlify.app/verificar-certificado
+#   fly deploy --config deploy/fly/fly.cursos.toml
+
+app = "dwi-cursos-service"
+primary_region = "gru"
+
+[build]
+  dockerfile = "../../cursos-service/Dockerfile"
+
+[env]
+  SPRING_PROFILES_ACTIVE = "prod"
+  PORT = "8082"
+  DB_POOL_SIZE = "2"
+  SPRING_JPA_HIBERNATE_DDL_AUTO = "none"
+  HTTP_CLIENT_CONNECT_TIMEOUT_MS = "10000"
+  HTTP_CLIENT_READ_TIMEOUT_MS = "30000"
+  SUPABASE_STORAGE_BUCKET = "aula-materiales"
+  JAVA_OPTS = "-Xmx320m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k"
+
+[http_service]
+  internal_port = 8082
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "60s"
+    method = "GET"
+    path = "/actuator/health"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1
