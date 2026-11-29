@@ -5,18 +5,28 @@ import com.curso.pedidos.client.ComprobanteClient;
 import com.curso.pedidos.client.CursoClient;
 import com.curso.pedidos.client.MercadoPagoClient;
 import com.curso.pedidos.dto.*;
+import com.curso.pedidos.exception.PagoEnProcesoException;
+import com.curso.pedidos.exception.PagoNoVerificableException;
 import com.curso.pedidos.exception.PagoRechazadoException;
+import com.curso.pedidos.exception.RemoteServiceException;
 import com.curso.pedidos.entity.*;
 import com.curso.pedidos.repository.ComprobanteRepository;
 import com.curso.pedidos.repository.NotificacionRepository;
 import com.curso.pedidos.repository.PedidoRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -27,6 +37,8 @@ import java.util.stream.Collectors;
 
 @Service
 public class PedidoService {
+
+    private static final Logger log = LoggerFactory.getLogger(PedidoService.class);
 
     private final PedidoRepository pedidoRepository;
     private final ComprobanteRepository comprobanteRepository;
@@ -55,20 +67,46 @@ public class PedidoService {
         this.whatsAppCloudService = whatsAppCloudService;
     }
 
+    private TransactionTemplate transactionTemplate;
+
+    /** Las tareas programadas no pasan por el proxy de Spring: cada reserva vencida usa su propia transaccion. */
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.transactionTemplate = transactionManager != null ? new TransactionTemplate(transactionManager) : null;
+    }
+
     public WhatsAppCloudService getWhatsAppCloudService() {
         return whatsAppCloudService;
     }
 
-    @Transactional
+    /**
+     * Checkout. Si el estudiante ya tiene una reserva vigente del curso se REANUDA (misma orden,
+     * misma vacante, URL de la preferencia existente) en vez de bloquear el reintento.
+     * La proteccion contra matriculas duplicadas se mantiene: nunca hay dos pedidos activos del
+     * mismo curso para el mismo estudiante, y un pedido PAGADO/CONFIRMADO bloquea el checkout.
+     *
+     * noRollbackFor: si Mercado Pago informa un pago en proceso se guarda PENDIENTE_PAGO y se
+     * responde 409; ese cambio de estado debe persistir.
+     */
+    @Transactional(noRollbackFor = PagoEnProcesoException.class)
     public Pedido crear(CrearPedidoRequest request) {
         // 1. Validar existencia del estudiante en auth-service
         UsuarioDto estudiante = authClient.obtenerUsuario(request.getEstudianteId());
 
-        // 1b. Evitar doble reserva/matricula del mismo curso (ocuparia dos vacantes)
-        boolean yaInscrito = pedidoRepository.findByEstudianteId(estudiante.getId()).stream()
-                .anyMatch(p -> p.getCursoId().equals(request.getCursoId()) && p.getEstado() != EstadoPedido.CANCELADO);
-        if (yaInscrito) {
-            throw new IllegalStateException("Ya tienes una reserva o matricula activa en este curso. Revisala en Mis cursos.");
+        // 1b. Pedidos previos del mismo curso (no cancelados), mas recientes primero
+        List<Pedido> previos = pedidoRepository.findByEstudianteId(estudiante.getId()).stream()
+                .filter(p -> p.getCursoId().equals(request.getCursoId()) && p.getEstado() != EstadoPedido.CANCELADO)
+                .sorted(Comparator.comparing(Pedido::getFechaRegistro,
+                        Comparator.nullsLast(Comparator.reverseOrder())))
+                .toList();
+        if (previos.stream().anyMatch(PedidoService::estaPagado)) {
+            throw new IllegalStateException("Ya estas matriculado en este curso. Revisalo en Mis cursos.");
+        }
+        for (Pedido previo : previos) {
+            Pedido reanudado = reanudarReserva(previo.getId(), estudiante);
+            if (reanudado != null) {
+                return reanudado;
+            }
         }
 
         // 2. Validar curso y reservar vacante vía HTTP en cursos-service
@@ -81,12 +119,18 @@ public class PedidoService {
         pedido.setCursoId(cursoActualizado.getId());
         pedido.setMonto(cursoActualizado.getPrecio());
         pedido.setEstado(EstadoPedido.REGISTRADO);
-        pedido.setReservaExpiraEn(LocalDateTime.now().plusMinutes(15));
+        pedido.setReservaExpiraEn(LocalDateTime.now().plusMinutes(MINUTOS_RESERVA));
 
         Pedido guardado = pedidoRepository.save(pedido);
 
-        // 4. Crear preferencia real en Mercado Pago Sandbox
+        // 4. Crear preferencia en Mercado Pago. Si falla, la reserva no sirve para pagar:
+        //    se libera la vacante y no queda un pedido REGISTRADO que bloquee el reintento.
         PreferenciaResponse pref = mercadoPagoClient.crearPreferencia(guardado, estudiante, cursoActualizado);
+        if (pref.getId() == null || pref.getInitPoint() == null) {
+            descartarReservaSinPago(guardado);
+            throw new PagoNoVerificableException(
+                    "No se pudo iniciar el pago en Mercado Pago. No se reservo la vacante; intenta nuevamente en unos minutos.");
+        }
         guardado.setMpPreferenceId(pref.getId());
         guardado = pedidoRepository.save(guardado);
         guardado.setInitPoint(pref.getInitPoint());
@@ -94,13 +138,132 @@ public class PedidoService {
         // Enriquecer datos para la respuesta
         enriquecerPedido(guardado, estudiante, cursoActualizado);
 
-        System.out.printf("[PEDIDOS-SERVICE] Pedido %s creado para el estudiante %s. Vacante reservada. MP Preference: %s%n",
-                guardado.getCodigoOrden(), estudiante.getNombres(), guardado.getMpPreferenceId());
-
+        log.info("[PEDIDOS] Pedido {} ({}) creado para el estudiante {}. Vacante reservada hasta {}. Preferencia MP {}",
+                guardado.getCodigoOrden(), guardado.getId(), estudiante.getId(), guardado.getReservaExpiraEn(),
+                guardado.getMpPreferenceId());
         return guardado;
     }
 
+    /**
+     * Decide que hacer con una reserva previa (REGISTRADO / PENDIENTE_PAGO) antes de cobrar de nuevo.
+     * Devuelve el pedido a reutilizar (pagado o con URL de pago), o null si la reserva se libero
+     * (vencida) y corresponde crear otra. Lanza PagoEnProcesoException si hay un pago en curso.
+     */
+    private Pedido reanudarReserva(UUID pedidoId, UsuarioDto estudiante) {
+        Pedido pedido = pedidoRepository.findByIdForUpdate(pedidoId).orElse(null);
+        if (pedido == null || pedido.getEstado() == EstadoPedido.CANCELADO) {
+            return null;
+        }
+        if (estaPagado(pedido)) {
+            throw new IllegalStateException("Ya estas matriculado en este curso. Revisalo en Mis cursos.");
+        }
+
+        // Estado real del cobro en Mercado Pago (fuente de verdad, no el estado local).
+        List<Map<String, Object>> pagos;
+        try {
+            pagos = mercadoPagoClient.buscarPagosPorReferencia(pedido.getId().toString());
+        } catch (PagoNoVerificableException ex) {
+            if (pedido.getEstado() == EstadoPedido.PENDIENTE_PAGO) {
+                // Habia un pago en curso y no se puede confirmar su resultado: no se cobra otra vez.
+                throw new PagoNoVerificableException(
+                        "No pudimos verificar el estado de tu pago anterior en Mercado Pago. Intenta nuevamente en unos minutos.");
+            }
+            log.warn("[PEDIDOS] No se pudo consultar Mercado Pago para el pedido {}; se reanuda la reserva sin verificar",
+                    pedido.getCodigoOrden());
+            pagos = List.of();
+        }
+
+        Map<String, Object> aprobado = primerPagoConEstado(pagos, ESTADOS_APROBADO);
+        if (aprobado != null) {
+            String paymentId = String.valueOf(aprobado.get("id"));
+            log.info("[PEDIDOS] Pedido {}: Mercado Pago ya tiene el pago {} aprobado; se aplica en lugar de cobrar otra vez",
+                    pedido.getCodigoOrden(), paymentId);
+            PagarPedidoRequest req = new PagarPedidoRequest();
+            req.setMpPaymentId(paymentId);
+            req.setTipoComprobante(TipoComprobante.BOLETA);
+            return validarYAplicar(pedido, paymentId, aprobado, req);
+        }
+
+        Map<String, Object> enProceso = primerPagoConEstado(pagos, ESTADOS_EN_PROCESO);
+        if (enProceso != null) {
+            if (pedido.getEstado() != EstadoPedido.PENDIENTE_PAGO) {
+                pedido.setEstado(EstadoPedido.PENDIENTE_PAGO);
+                pedido.setFechaActualizacion(LocalDateTime.now());
+                pedidoRepository.save(pedido);
+            }
+            log.info("[PEDIDOS] Pedido {}: pago {} en proceso ({}); no se permite un nuevo cobro",
+                    pedido.getCodigoOrden(), enProceso.get("id"), enProceso.get("status"));
+            throw new PagoEnProcesoException(
+                    "Tu pago esta en proceso de verificacion en Mercado Pago. No es necesario pagar de nuevo; revisa Mis cursos en unos minutos.");
+        }
+
+        // Sin pago aprobado ni en curso (no hubo pago o fue rechazado/cancelado): se puede reintentar.
+        if (pedido.getEstado() == EstadoPedido.PENDIENTE_PAGO) {
+            pedido.setEstado(EstadoPedido.REGISTRADO);
+        }
+        if (reservaVencida(pedido)) {
+            log.info("[PEDIDOS] Reserva {} vencida sin pago: se libera la vacante antes de crear una nueva",
+                    pedido.getCodigoOrden());
+            cancelarReserva(pedido);
+            return null;
+        }
+
+        String url = mercadoPagoClient.obtenerUrlCheckout(pedido.getMpPreferenceId()).orElse(null);
+        if (url == null) {
+            // Preferencia inexistente, vencida o fallida en el intento anterior: se crea otra para el MISMO pedido.
+            CursoDto curso = cursoClient.obtenerCurso(pedido.getCursoId());
+            PreferenciaResponse pref = mercadoPagoClient.crearPreferencia(pedido, estudiante, curso);
+            if (pref.getId() == null || pref.getInitPoint() == null) {
+                pedidoRepository.save(pedido);
+                throw new PagoNoVerificableException(
+                        "No se pudo reanudar el pago en Mercado Pago. Tu vacante sigue reservada; intenta nuevamente en unos minutos.");
+            }
+            pedido.setMpPreferenceId(pref.getId());
+            url = pref.getInitPoint();
+        }
+        pedido.setFechaActualizacion(LocalDateTime.now());
+        Pedido guardado = pedidoRepository.save(pedido);
+        guardado.setInitPoint(url);
+        enriquecerSilenciosamente(guardado);
+        log.info("[PEDIDOS] Pago reanudado para el pedido {} (preferencia {}, reserva hasta {}). Sin nuevo pedido ni nuevo descuento de aforo",
+                guardado.getCodigoOrden(), guardado.getMpPreferenceId(), guardado.getReservaExpiraEn());
+        return guardado;
+    }
+
+    /** La preferencia no se pudo crear: libera la vacante y deja el pedido CANCELADO (nunca REGISTRADO inutil). */
+    private void descartarReservaSinPago(Pedido pedido) {
+        try {
+            cancelarReserva(pedido);
+            log.warn("[PEDIDOS] Pedido {} descartado: Mercado Pago no creo la preferencia; vacante liberada",
+                    pedido.getCodigoOrden());
+        } catch (Exception ex) {
+            // La excepcion revierte la transaccion del checkout; la reserva queda para el vencimiento automatico.
+            log.error("[PEDIDOS] No se pudo liberar la vacante del pedido {} tras fallar la preferencia: {}",
+                    pedido.getCodigoOrden(), ex.getMessage());
+        }
+    }
+
+    private static boolean estaPagado(Pedido p) {
+        return p.getEstado() == EstadoPedido.PAGADO || p.getEstado() == EstadoPedido.CONFIRMADO;
+    }
+
+    private static boolean reservaVencida(Pedido p) {
+        return p.getReservaExpiraEn() != null && p.getReservaExpiraEn().isBefore(LocalDateTime.now());
+    }
+
+    private static Map<String, Object> primerPagoConEstado(List<Map<String, Object>> pagos, Set<String> estados) {
+        return pagos.stream()
+                .filter(p -> p != null && estados.contains(String.valueOf(p.get("status")).toLowerCase(Locale.ROOT)))
+                .findFirst()
+                .orElse(null);
+    }
+
     static final String MONEDA_ESPERADA = "PEN";
+    static final int MINUTOS_RESERVA = 15;
+    /** Un pago en proceso extiende la reserva, como maximo hasta este limite desde el registro. */
+    static final int HORAS_MAXIMAS_PAGO_EN_PROCESO = 72;
+    static final Set<String> ESTADOS_APROBADO = Set.of("approved");
+    static final Set<String> ESTADOS_EN_PROCESO = Set.of("pending", "in_process", "authorized", "in_mediation");
 
     /**
      * Webhook: el pago se consulta SIEMPRE al proveedor y debe referenciar un pedido existente.
@@ -109,7 +272,14 @@ public class PedidoService {
     @Transactional
     public Pedido procesarPagoMercadoPago(String paymentId) {
         Map<String, Object> pago = mercadoPagoClient.consultarPago(paymentId);
-        if (!"approved".equalsIgnoreCase(String.valueOf(pago.get("status")))) {
+        String status = String.valueOf(pago.get("status")).toLowerCase(Locale.ROOT);
+        if (!"approved".equals(status)) {
+            if (ESTADOS_EN_PROCESO.contains(status)) {
+                marcarPendienteDePago(pago);
+            } else {
+                log.info("[MERCADO PAGO] Pago {} en estado {} ({}) para el pedido {}: no se aplica",
+                        paymentId, status, pago.get("status_detail"), pago.get("external_reference"));
+            }
             return null;
         }
         Object externalRef = pago.get("external_reference");
@@ -123,6 +293,24 @@ public class PedidoService {
         pagarRequest.setMpPaymentId(paymentId);
         pagarRequest.setTipoComprobante(TipoComprobante.BOLETA);
         return confirmarConPagoConsultado(pedidoId, paymentId, pago, pagarRequest);
+    }
+
+    /** Webhook con pago en proceso: el pedido REGISTRADO pasa a PENDIENTE_PAGO (no se cobra otra vez). */
+    private void marcarPendienteDePago(Map<String, Object> pago) {
+        UUID pedidoId;
+        try {
+            pedidoId = UUID.fromString(String.valueOf(pago.get("external_reference")));
+        } catch (IllegalArgumentException ex) {
+            return;
+        }
+        pedidoRepository.findByIdForUpdate(pedidoId)
+                .filter(p -> p.getEstado() == EstadoPedido.REGISTRADO)
+                .ifPresent(p -> {
+                    p.setEstado(EstadoPedido.PENDIENTE_PAGO);
+                    p.setFechaActualizacion(LocalDateTime.now());
+                    pedidoRepository.save(p);
+                    log.info("[PEDIDOS] Pedido {} en PENDIENTE_PAGO: pago {} {}", p.getCodigoOrden(), pago.get("id"), pago.get("status"));
+                });
     }
 
     /**
@@ -317,12 +505,90 @@ public class PedidoService {
                 List.of(EstadoPedido.REGISTRADO, EstadoPedido.PENDIENTE_PAGO), LocalDateTime.now());
         for (Pedido pedido : vencidos) {
             try {
-                cancelar(pedido.getId());
-                System.out.printf("[PEDIDOS-SERVICE] Reserva %s expirada: vacante liberada.%n", pedido.getCodigoOrden());
+                // Una transaccion por reserva: un fallo no afecta a las demas ni deja estados a medias.
+                ResultadoExpiracion r = enTransaccion(() -> expirarReserva(pedido.getId()));
+                log.info("[PEDIDOS] Reserva {} vencida: {}", pedido.getCodigoOrden(), r);
             } catch (Exception ex) {
-                System.out.printf("[PEDIDOS-SERVICE] No se pudo expirar la reserva %s: %s%n", pedido.getCodigoOrden(), ex.getMessage());
+                log.warn("[PEDIDOS] No se pudo procesar la reserva vencida {}: {}", pedido.getCodigoOrden(), ex.getMessage());
             }
         }
+    }
+
+    /** Resultado de revisar una reserva vencida. */
+    public enum ResultadoExpiracion {
+        /** Ya no estaba vencida o ya no estaba pendiente (otro proceso la resolvio). */
+        OMITIDA,
+        /** Mercado Pago tenia el pago aprobado: se confirmo la matricula en lugar de cancelar. */
+        PAGO_APLICADO,
+        /** Hay un pago en proceso: se marca PENDIENTE_PAGO y se extiende la reserva. */
+        EXTENDIDA_PAGO_EN_PROCESO,
+        /** Mercado Pago no respondio: no se cancela a ciegas, se reintenta en la siguiente pasada. */
+        REINTENTAR,
+        /** Sin pago aprobado ni en curso: pedido CANCELADO y vacante liberada. */
+        CANCELADA
+    }
+
+    /**
+     * Revisa una reserva vencida verificando antes el estado real del pago en Mercado Pago.
+     * Solo cancela (y libera la vacante) si no hay pago aprobado ni en proceso.
+     */
+    ResultadoExpiracion expirarReserva(UUID pedidoId) {
+        Pedido pedido = pedidoRepository.findByIdForUpdate(pedidoId).orElse(null);
+        if (pedido == null
+                || (pedido.getEstado() != EstadoPedido.REGISTRADO && pedido.getEstado() != EstadoPedido.PENDIENTE_PAGO)
+                || !reservaVencida(pedido)) {
+            return ResultadoExpiracion.OMITIDA;
+        }
+        List<Map<String, Object>> pagos;
+        try {
+            pagos = mercadoPagoClient.buscarPagosPorReferencia(pedido.getId().toString());
+        } catch (PagoNoVerificableException ex) {
+            return ResultadoExpiracion.REINTENTAR;
+        }
+
+        Map<String, Object> aprobado = primerPagoConEstado(pagos, ESTADOS_APROBADO);
+        if (aprobado != null) {
+            String paymentId = String.valueOf(aprobado.get("id"));
+            PagarPedidoRequest req = new PagarPedidoRequest();
+            req.setMpPaymentId(paymentId);
+            req.setTipoComprobante(TipoComprobante.BOLETA);
+            validarYAplicar(pedido, paymentId, aprobado, req);
+            return ResultadoExpiracion.PAGO_APLICADO;
+        }
+
+        Map<String, Object> enProceso = primerPagoConEstado(pagos, ESTADOS_EN_PROCESO);
+        LocalDateTime registro = pedido.getFechaRegistro() != null ? pedido.getFechaRegistro() : LocalDateTime.now();
+        LocalDateTime limite = registro.plusHours(HORAS_MAXIMAS_PAGO_EN_PROCESO);
+        if (enProceso != null && LocalDateTime.now().isBefore(limite)) {
+            pedido.setEstado(EstadoPedido.PENDIENTE_PAGO);
+            LocalDateTime nuevaExpiracion = LocalDateTime.now().plusMinutes(MINUTOS_RESERVA);
+            pedido.setReservaExpiraEn(nuevaExpiracion.isAfter(limite) ? limite : nuevaExpiracion);
+            pedido.setFechaActualizacion(LocalDateTime.now());
+            pedidoRepository.save(pedido);
+            return ResultadoExpiracion.EXTENDIDA_PAGO_EN_PROCESO;
+        }
+        if (enProceso != null) {
+            log.warn("[PEDIDOS] Pedido {}: el pago {} sigue {} tras {} h; se libera la vacante",
+                    pedido.getCodigoOrden(), enProceso.get("id"), enProceso.get("status"), HORAS_MAXIMAS_PAGO_EN_PROCESO);
+        }
+        cancelarReserva(pedido);
+        return ResultadoExpiracion.CANCELADA;
+    }
+
+    /** Marca CANCELADO y libera la vacante. Si cursos-service falla, la transaccion se revierte. */
+    private void cancelarReserva(Pedido pedido) {
+        pedido.setEstado(EstadoPedido.CANCELADO);
+        pedido.setFechaActualizacion(LocalDateTime.now());
+        pedidoRepository.save(pedido);
+        cursoClient.liberarAforo(pedido.getCursoId());
+        log.info("[PEDIDOS] Pedido {} cancelado: vacante del curso {} liberada", pedido.getCodigoOrden(), pedido.getCursoId());
+    }
+
+    private <T> T enTransaccion(java.util.function.Supplier<T> accion) {
+        if (transactionTemplate == null) {
+            return accion.get();
+        }
+        return transactionTemplate.execute(status -> accion.get());
     }
 
     @Transactional
@@ -337,13 +603,23 @@ public class PedidoService {
             return pedido;
         }
 
+        // Antes de liberar la vacante se confirma que Mercado Pago no tenga un cobro de este pedido.
+        List<Map<String, Object>> pagos = mercadoPagoClient.buscarPagosPorReferencia(pedido.getId().toString());
+        if (primerPagoConEstado(pagos, ESTADOS_APROBADO) != null) {
+            throw new IllegalStateException("Este pedido ya tiene un pago aprobado en Mercado Pago; no se puede cancelar.");
+        }
+        if (primerPagoConEstado(pagos, ESTADOS_EN_PROCESO) != null) {
+            throw new PagoEnProcesoException("Este pedido tiene un pago en proceso en Mercado Pago; espera su resultado antes de cancelar.");
+        }
+
         pedido.setEstado(EstadoPedido.CANCELADO);
+        pedido.setFechaActualizacion(LocalDateTime.now());
         Pedido pedidoCancelado = pedidoRepository.save(pedido);
 
         // Liberar la vacante en cursos-service
         cursoClient.liberarAforo(pedido.getCursoId());
 
-        System.out.printf("[PEDIDOS-SERVICE] Pedido %s cancelado. Vacante liberada.%n", pedido.getCodigoOrden());
+        log.info("[PEDIDOS] Pedido {} cancelado por solicitud. Vacante liberada.", pedido.getCodigoOrden());
         return pedidoCancelado;
     }
 
@@ -464,10 +740,18 @@ public class PedidoService {
         pedido.setComprobante(guardado);
 
         // FastAPI owns PDF generation and its single email dispatch.
-        // The remote service deduplicates by pedidoId, including retries after rollback.
-        comprobanteClient.emitirYEnviarComprobante(pedido, estudiante, curso, tipo,
-                comprobante.getRucCliente(), comprobante.getRazonSocial());
-        guardado.setEstadoEmail("ENVIADO");
+        // The remote service deduplicates by pedidoId, so a later retry is safe.
+        // Un fallo del comprobante NO revierte el pago: Mercado Pago ya cobro y la matricula debe quedar
+        // registrada. El comprobante queda en ERROR para reenviarlo.
+        try {
+            comprobanteClient.emitirYEnviarComprobante(pedido, estudiante, curso, tipo,
+                    comprobante.getRucCliente(), comprobante.getRazonSocial());
+            guardado.setEstadoEmail("ENVIADO");
+        } catch (RemoteServiceException ex) {
+            guardado.setEstadoEmail("ERROR");
+            log.error("[FACTURACION] Pago de la orden {} aplicado, pero el comprobante no se pudo emitir: queda en ERROR para reenviarlo",
+                    pedido.getCodigoOrden());
+        }
         comprobanteRepository.save(guardado);
 
         System.out.printf("[FACTURACION] Comprobante %s (%s-%06d) generado para la orden %s. Total: S/ %.2f. Correo: %s%n",

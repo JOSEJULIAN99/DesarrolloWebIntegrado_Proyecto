@@ -114,7 +114,20 @@ public class ComprobanteClient {
 
             log.info("[COMPROBANTE CLIENT] PDF y correo despachados exitosamente por comprobantes-service para orden {}", pedido.getCodigoOrden());
         } catch (Exception ex) {
+            // Causa real en el log (p. ej. 401 por X-Internal-Key distinta, 5xx, timeout); el mensaje al cliente no cambia.
+            log.error("[COMPROBANTE CLIENT] Fallo al emitir/enviar el comprobante de la orden {}: {}",
+                    pedido.getCodigoOrden(), detalle(ex));
             throw new RemoteServiceException("No se pudo confirmar el envio del comprobante. Consulte su estado antes de reintentar.");
         }
+    }
+
+    static String detalle(Exception ex) {
+        if (ex instanceof org.springframework.web.client.RestClientResponseException r) {
+            String cuerpo = r.getResponseBodyAsString();
+            cuerpo = cuerpo == null ? "" : cuerpo.replaceAll("\\s+", " ").trim();
+            return "HTTP " + r.getStatusCode().value() + " " + (cuerpo.length() > 300 ? cuerpo.substring(0, 300) + "..." : cuerpo)
+                    + (r.getStatusCode().value() == 401 ? " (revisar que INTERNAL_API_KEY sea igual en pedidos y comprobantes)" : "");
+        }
+        return ex.getClass().getSimpleName() + (ex.getMessage() != null ? ": " + ex.getMessage() : "");
     }
 }

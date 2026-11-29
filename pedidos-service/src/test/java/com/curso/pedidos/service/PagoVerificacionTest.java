@@ -290,10 +290,20 @@ class PagoVerificacionTest {
     }
 
     @Test
-    void webhookConPagoNoAprobadoNoHaceNada() {
-        respuestaMp = id -> pagoMp("in_process", pedido.getId().toString(), "150.0", "PEN");
+    void webhookConPagoRechazadoNoHaceNada() {
+        respuestaMp = id -> pagoMp("rejected", pedido.getId().toString(), "150.0", "PEN");
         assertThat(service.procesarPagoMercadoPago(PAYMENT_ID)).isNull();
         assertThat(pedidoSaves).hasValue(0);
+        assertThat(pedido.getEstado()).isEqualTo(EstadoPedido.REGISTRADO);
+    }
+
+    @Test
+    void webhookConPagoEnProcesoSoloMarcaPendienteDePago() {
+        respuestaMp = id -> pagoMp("in_process", pedido.getId().toString(), "150.0", "PEN");
+        assertThat(service.procesarPagoMercadoPago(PAYMENT_ID)).isNull();
+        assertThat(pedido.getEstado()).isEqualTo(EstadoPedido.PENDIENTE_PAGO);
+        assertThat(pedido.getMpPaymentId()).isNull();
+        assertThat(comprobantesEmitidos).hasValue(0);
     }
 
     @Test
