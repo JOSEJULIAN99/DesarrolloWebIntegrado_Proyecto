@@ -248,6 +248,11 @@ def enviar_correo_smtp(datos: ComprobanteRequest, pdf_path: Path) -> None:
         servidor.send_message(mensaje)
 
 
+@app.get("/health")
+def health():
+    return {"status": "UP", "service": "comprobantes-service"}
+
+
 @app.post("/api/comprobantes/enviar", response_model=ComprobanteResponse, dependencies=[Depends(require_internal_key)])
 def crear_y_enviar_comprobante(datos: ComprobanteRequest):
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

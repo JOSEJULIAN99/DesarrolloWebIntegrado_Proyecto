@@ -66,6 +66,12 @@ class ComprobanteContractTest(unittest.TestCase):
         with self.assertRaises(ValidationError):
             main.ComprobanteRequest(**{**self.request.model_dump(), "tipoComprobante": "FACTURA"})
 
+    def test_health_endpoint_for_railway(self):
+        from fastapi.testclient import TestClient
+        respuesta = TestClient(main.app).get("/health")
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(respuesta.json()["status"], "UP")
+
     def test_missing_pdf_is_404(self):
         with self.assertRaises(HTTPException) as failure:
             main.descargar_comprobante(uuid4())
