@@ -17,6 +17,22 @@ import { NotificationService } from '../../services/notification.service';
   template: `
     <div class="cd-page-wrapper">
       <div class="container cd-container">
+        <div *ngIf="estado !== 'listo'" class="text-center py-5" role="status" aria-live="polite">
+          <ng-container [ngSwitch]="estado">
+            <p *ngSwitchCase="'cargando'" class="fw-bold">Cargando curso...</p>
+            <ng-container *ngSwitchCase="'no-encontrado'">
+              <h2 class="h4 fw-bold">Curso no encontrado</h2>
+              <p>El curso que buscas no existe o ya no está disponible.</p>
+            </ng-container>
+            <ng-container *ngSwitchCase="'conexion'">
+              <h2 class="h4 fw-bold">No pudimos conectar con el servidor</h2>
+              <button type="button" class="btn_one mt-2" (click)="cargarCurso(requestedId)">Reintentar</button>
+            </ng-container>
+            <p *ngSwitchDefault>Ocurrió un error al cargar el curso.</p>
+          </ng-container>
+          <a routerLink="/cursos" class="btn_two mt-3 d-inline-block">Ver todos los cursos</a>
+        </div>
+        <ng-container *ngIf="estado === 'listo' && curso">
         
         <!-- Breadcrumb de Navegación -->
         <nav class="cd-breadcrumb-nav mb-3" aria-label="breadcrumb">
@@ -401,6 +417,7 @@ import { NotificationService } from '../../services/notification.service';
           </div>
 
         </div>
+        </ng-container>
       </div>
 
       <!-- MODAL DE VÍDEO DEMO / TRAILER -->
@@ -1233,8 +1250,12 @@ export class CursoDetalleComponent implements OnInit, OnDestroy {
   private notifications = inject(NotificationService);
   private cdr = inject(ChangeDetectorRef);
   private sub?: Subscription;
+  private requestVersion = 0;
+  private redirectTimer?: ReturnType<typeof setTimeout>;
 
   curso: CursoModel | null = null;
+  estado: 'cargando' | 'listo' | 'no-encontrado' | 'conexion' | 'error' = 'cargando';
+  requestedId = '';
   relatedCourses: CursoModel[] = [];
   activeTab: 'overview' | 'curriculum' | 'instructor' | 'reviews' = 'overview';
   openModuleIndex: number = 0;
@@ -1294,41 +1315,48 @@ export class CursoDetalleComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.sub = combineLatest([this.route.params, this.route.queryParams]).subscribe(([params, queryParams]) => {
-      const id = params['id'] || queryParams['id'] || 'b0000000-0000-0000-0000-000000000001';
-      this.cargarCurso(id);
+      void this.cargarCurso(params['id'] || queryParams['id'] || '');
     });
   }
 
   async cargarCurso(id: string): Promise<void> {
-    const list = this.cursoService.getCachedCursos('TODOS');
-    this.curso = list.find(c => c.id === id) || list[0] || null;
-    this.cargarCursosRelacionados(id, list);
-
-    if (this.curso) {
-      this.actualizarMetadatos(this.curso);
-    }
-
-    const user = this.authService.getCurrentUser();
-    const paidIds = this.pedidoService.getCachedPaidCourseIds();
-    this.isPaid = paidIds.has(id);
-    this.inCart = this.cartService.isInCart(id);
+    // El detalle solo se muestra con datos confirmados por el backend
+    // (nunca otro curso del cache ni semillas cuando el id no existe).
+    const version = ++this.requestVersion;
+    this.requestedId = id;
+    this.estado = 'cargando';
+    this.curso = null;
+    this.isPaid = false;
+    this.inCart = false;
+    this.cdr.detectChanges();
 
     try {
-      const remote = await this.cursoService.getCursoById(id);
-      if (remote) {
-        this.curso = remote;
-        this.actualizarMetadatos(remote);
-      }
+      const remote = await this.cursoService.getCursoDetalle(id);
+      if (version !== this.requestVersion) return;
+      this.curso = remote;
+      this.actualizarMetadatos(remote);
+      this.cargarCursosRelacionados(id, this.cursoService.getCachedCursos('TODOS'));
+      this.inCart = this.cartService.isInCart(id);
 
+      const user = this.authService.getCurrentUser();
+      this.isPaid = user ? this.pedidoService.getCachedPaidCourseIds().has(id) : false;
       if (user) {
-        const matriculas = await this.pedidoService.getMisMatriculas(user.id);
-        this.isPaid = (matriculas || []).some(m => {
-          const cid = (m.curso && m.curso.id) ? m.curso.id : (m.cursoId || m.id);
-          return m.estado === 'PAGADO' && cid === id;
-        });
+        try {
+          const matriculas = await this.pedidoService.getMisMatriculas(user.id);
+          if (version !== this.requestVersion) return;
+          this.isPaid = (matriculas || []).some(m => {
+            const cid = (m.curso && m.curso.id) ? m.curso.id : (m.cursoId || m.id);
+            return m.estado === 'PAGADO' && cid === id;
+          });
+        } catch (_) {}
       }
-    } catch (_) {}
-
+      this.estado = 'listo';
+    } catch (error: any) {
+      if (version !== this.requestVersion) return;
+      this.curso = null;
+      this.estado = error?.status === 404 ? 'no-encontrado'
+        : !error?.status || [502, 503, 504].includes(error.status) ? 'conexion' : 'error';
+    }
     this.cdr.detectChanges();
   }
 
@@ -1484,6 +1512,8 @@ export class CursoDetalleComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    ++this.requestVersion;
+    clearTimeout(this.redirectTimer);
     this.sub?.unsubscribe();
   }
 }

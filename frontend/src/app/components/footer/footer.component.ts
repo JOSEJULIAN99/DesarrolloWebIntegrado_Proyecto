@@ -8,7 +8,21 @@ import { AuthService } from '../../services/auth.service';
   selector: 'app-footer',
   standalone: true,
   imports: [CommonModule],
-  encapsulation: ViewEncapsulation.None,
+  encapsulation: ViewEncapsulation.Emulated,
+  styles: [`
+    .footer-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: .65rem;
+      max-width: 100%;
+      color: inherit;
+      text-decoration: none;
+      font-size: 1.25rem;
+      font-weight: 700;
+    }
+    .footer-brand span { min-width: 0; overflow-wrap: anywhere; }
+    .footer-brand:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+  `],
   template: `
 	@if (isPortalDocente) {
 		<!-- START PORTAL DASHBOARD FOOTER -->

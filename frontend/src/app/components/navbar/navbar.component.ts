@@ -9,7 +9,16 @@ import { CartService } from '../../services/cart.service';
   selector: 'app-navbar',
   standalone: true,
   imports: [CommonModule],
-  encapsulation: ViewEncapsulation.None,
+  encapsulation: ViewEncapsulation.Emulated,
+  styles: [`
+    .nav-layout { row-gap: .75rem; }
+    .nav-links { min-width: 0; }
+    .nav-actions { row-gap: .5rem; }
+    @media (min-width: 992px) {
+      .nav-brand, .nav-actions { width: auto; }
+      .nav-links { flex: 1 1 0; }
+    }
+  `],
   template: `
 	<!-- START NAVBAR -->  
 	<div id="navigation" class="fixed-top navbar-light bg-faded site-navigation">

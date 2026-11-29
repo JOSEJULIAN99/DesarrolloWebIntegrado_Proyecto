@@ -29,6 +29,8 @@ services:
       - ./database/migracion_notas_asistencias.sql:/docker-entrypoint-initdb.d/04-notas-asistencias.sql:ro
       - ./database/migracion_seguridad_cuentas.sql:/docker-entrypoint-initdb.d/05-seguridad-cuentas.sql:ro
       - ./database/migracion_passwords_bcrypt.sql:/docker-entrypoint-initdb.d/06-passwords-bcrypt.sql:ro
+      - ./database/migracion_certificaciones_fase_2.sql:/docker-entrypoint-initdb.d/07-certificaciones-fase-2.sql:ro
+      - ./database/migracion_certificaciones_fase_3.sql:/docker-entrypoint-initdb.d/08-certificaciones-fase-3.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d cursos_db"]
       interval: 5s
@@ -51,6 +53,8 @@ services:
     environment:
       <<: *java-env
       PEDIDOS_SERVICE_URL: http://pedidos-service:8083
+      AUTH_SERVICE_URL: http://auth-service:8081
+      CERTIFICADOS_URL_VERIFICACION: ${CERTIFICADOS_URL_VERIFICACION:-http://localhost:4200/verificar-certificado}
       SUPABASE_URL: ${SUPABASE_URL:-}
       SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
       SUPABASE_STORAGE_BUCKET: ${SUPABASE_STORAGE_BUCKET:-aula-materiales}

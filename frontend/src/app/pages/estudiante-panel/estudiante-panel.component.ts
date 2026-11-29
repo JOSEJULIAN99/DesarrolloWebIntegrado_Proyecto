@@ -60,6 +60,13 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 					style="padding: 11px 26px; border-radius: 8px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;">
 					<i class="fa fa-user"></i> Mi Perfil de Estudiante
 				</button>
+				<button
+					type="button"
+					(click)="irCertificados()"
+					class="btn_two"
+					style="padding: 11px 26px; border-radius: 8px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;">
+					<i class="fa fa-certificate"></i> Mis Certificados Académicos
+				</button>
 			</div>
 
 			<div class="row g-4" id="portal-contenido">
@@ -109,6 +116,10 @@ export class EstudiantePanelComponent implements OnInit, AfterViewInit {
   async cargarAlumnoDemoMisCursos(): Promise<void> {
     // Sin credenciales incrustadas: el alumno inicia sesion con su propia cuenta.
     await this.router.navigateByUrl('/login?redirect=mis-cursos');
+  }
+
+  irCertificados(): void {
+    this.router.navigate(['/mis-cursos/certificados']);
   }
 
   abrirAulaVirtual(cursoId: string): void {

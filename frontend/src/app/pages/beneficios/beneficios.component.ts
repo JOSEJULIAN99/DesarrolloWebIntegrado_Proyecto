@@ -9,7 +9,26 @@ import { CartService } from '../../services/cart.service';
   selector: 'app-beneficios',
   standalone: true,
   imports: [CommonModule],
-  encapsulation: ViewEncapsulation.None,
+  encapsulation: ViewEncapsulation.Emulated,
+  styles: [`
+    .visual-promo {
+      border: 1px solid #eef2f6;
+      border-radius: 16px;
+      box-shadow: 0 12px 35px rgba(15, 23, 42, .08);
+      background: #fff;
+    }
+    .visual-promo > div { display: flex; }
+    .visual-promo .single_tp {
+      width: 100%;
+      margin-bottom: 0;
+      padding: 35px 25px;
+      border-radius: 16px;
+      overflow-wrap: anywhere;
+    }
+    @media (max-width: 575.98px) {
+      .visual-promo .single_tp { padding: 25px 20px; }
+    }
+  `],
   template: `
 	<!-- START SECTION TOP -->
 	<section class="section-top">

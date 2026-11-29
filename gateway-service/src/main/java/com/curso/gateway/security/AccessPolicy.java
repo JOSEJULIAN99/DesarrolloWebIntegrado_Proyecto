@@ -64,6 +64,11 @@ public final class AccessPolicy {
             publico("POST", "/api/pedidos/webhook"),            // Mercado Pago (pedidos verifica la firma)
             publico("*", "/api/pedidos/whatsapp/webhook"),      // Meta WhatsApp Cloud (verificacion del webhook)
             // rutas especificas de cursos antes que /api/cursos/{id}
+            // Certificados academicos: la verificacion por codigo es publica (enlace impreso en el PDF);
+            // el resto exige sesion y cursos-service valida propiedad y rol.
+            publico("GET", "/api/cursos/certificados/verificacion/{codigo}"),
+            roles("*", "/api/cursos/certificados/admin/**", ADMIN, null),
+            roles("GET", "/api/cursos/certificados/**", AUTENTICADO, null),
             roles("GET", "/api/cursos/todos", STAFF, null),
             roles("GET", "/api/cursos/docente/{docenteId}", DOCENTE, "docenteId"),
             publico("GET", "/api/cursos"),
