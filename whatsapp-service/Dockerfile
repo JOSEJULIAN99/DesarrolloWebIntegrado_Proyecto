@@ -1,6 +1,6 @@
 # Imagen de whatsapp-service (Node + Chromium para whatsapp-web.js).
 # Necesita un volumen persistente en /data para no perder la sesion de WhatsApp.
-FROM node:20-slim
+FROM node:22-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends chromium fonts-liberation ca-certificates wget \
  && rm -rf /var/lib/apt/lists/*

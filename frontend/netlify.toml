@@ -5,7 +5,7 @@
   publish = "dist/frontend/browser"
 
 [build.environment]
-  NODE_VERSION = "20"
+  NODE_VERSION = "22"
 
 # SPA: todas las rutas van a index.html
 [[redirects]]

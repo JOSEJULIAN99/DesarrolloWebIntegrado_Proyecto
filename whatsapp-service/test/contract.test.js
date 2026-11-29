@@ -5,10 +5,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 // Execute the recovered HTTP handlers with a fake SDK, never Chromium/WhatsApp.
-function fixture(sendMessage = async () => {}) {
+function fixture(sendMessage = async () => {}, env = {}) {
     const routes = {}, events = {}, logs = [];
-    const app = { use() {}, get: (p, f) => routes[p] = f,
-        post: (p, f) => routes[p] = f, listen() {} };
+    const app = { use() {}, disable() {}, set() {}, get: (p, ...fs) => routes[p] = fs,
+        post: (p, ...fs) => routes[p] = fs, listen() {} };
     const express = () => app;
     express.json = () => {};
     class Client {
@@ -19,13 +19,18 @@ function fixture(sendMessage = async () => {}) {
     const dependencies = { express, 'whatsapp-web.js': { Client, LocalAuth: class {} },
         'qrcode-terminal': { generate() {} }, dotenv: { config() {} } };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8'), {
-        require: name => dependencies[name], process: { env: {} },
+        require: name => dependencies[name] || require(name), process: { env }, Buffer,
         console: { log: (...args) => logs.push(args.join(' ')), error: (...args) => logs.push(args.join(' ')) }
     });
-    async function send(body) {
+    async function send(body, headers = {}) {
         const response = { code: 200, status(code) { this.code = code; return this; },
             json(body) { this.body = body; return this; } };
-        await routes['/api/whatsapp/send']({ body }, response);
+        // Ejecuta la cadena de middlewares (p. ej. requireInternalKey) y luego el handler.
+        const req = { body, headers, get: name => headers[name.toLowerCase()] };
+        const chain = routes['/api/whatsapp/send'];
+        let i = 0;
+        const next = async () => { const fn = chain[i++]; if (fn) await fn(req, response, next); };
+        await next();
         return response;
     }
     return { send, events, logs };
@@ -64,4 +69,11 @@ test('auth failure resets readiness and invalid bodies return 400', async () => 
     assert.equal((await f.send({ phone: 'abc', message: 'test' })).code, 400);
     f.events.auth_failure('private provider data');
     assert.equal((await f.send({ phone: '51999999999', message: 'test' })).code, 503);
+});
+
+test('with INTERNAL_API_KEY configured, calls without the key are rejected', async () => {
+    const f = fixture(() => assert.fail('Must not send'), { INTERNAL_API_KEY: 'clave-interna-de-prueba' });
+    f.events.ready();
+    const result = await f.send({ phone: '51999999999', message: 'test' });
+    assert.ok(result.code === 401 || result.code === 403, `code ${result.code}`);
 });
