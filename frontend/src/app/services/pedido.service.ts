@@ -96,6 +96,8 @@ export class PedidoService {
     try {
       backendPedido = await this.api.request<any>(`/pedidos/${pedido.id}/pagar`, {
         method: 'PUT',
+        // Confirmar el pago consulta MP, auth, cursos y emite el comprobante: 4,5 s no alcanza.
+        timeoutMs: 60000,
         body: {
           mpPaymentId: (datosPago.mpPaymentId || mpPaymentId),
           metodoPago: datosPago.metodoPago || 'TARJETA',
