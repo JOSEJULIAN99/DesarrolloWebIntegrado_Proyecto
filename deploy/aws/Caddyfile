@@ -1,0 +1,10 @@
+# Caddy obtiene certificados HTTPS de Let's Encrypt automaticamente.
+# PEDIDOS_HOST y WHATSAPP_HOST vienen del .env, por ejemplo con sslip.io:
+#   pedidos.54-12-34-56.sslip.io  y  whatsapp.54-12-34-56.sslip.io
+{$PEDIDOS_HOST} {
+	reverse_proxy pedidos-service:8083
+}
+
+{$WHATSAPP_HOST} {
+	reverse_proxy whatsapp-service:8085
+}

@@ -1,5 +1,7 @@
 # Guía de despliegue: un servidor por microservicio
 
+> Para el reparto concreto del equipo (un proveedor por integrante) siga **[MANUAL_DESPLIEGUE_EQUIPO.md](MANUAL_DESPLIEGUE_EQUIPO.md)**.
+
 Cada servicio es una imagen Docker independiente y se configura solo con variables de entorno,
 así que puede vivir en un servidor, región o proveedor distinto. Solo el **gateway** y el
 **frontend** se exponen a Internet.
@@ -91,7 +93,8 @@ Detalle de costos en la matriz comparativa del curso.
 1. **PostgreSQL**: Azure Database for PostgreSQL Flexible Server **B1ms** (gratis 12 meses), región Brazil South.
    Cree la base `cursos_db` y ejecute, en este orden:
    `schema_local.sql`, `migracion_aula_virtual_fase_a.sql`, `migracion_aula_virtual_e2.sql`,
-   `migracion_notas_asistencias.sql`, `migracion_seguridad_cuentas.sql`, `migracion_passwords_bcrypt.sql`.
+   `migracion_notas_asistencias.sql`, `migracion_seguridad_cuentas.sql`, `migracion_passwords_bcrypt.sql`,
+   `migracion_certificaciones_fase_2.sql`, `migracion_certificaciones_fase_3.sql` (estas dos **no** son idempotentes: ejecutarlas una sola vez).
    **Si ya usan Supabase**, basta con las dos nuevas: `migracion_notas_asistencias.sql` y `migracion_seguridad_cuentas.sql` (son idempotentes).
 2. **Registro de imágenes**: Azure Container Registry; suba las 6 imágenes.
 3. **Container Apps** (un *Container App* por servicio, mismo *environment*):

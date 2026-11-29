@@ -34,7 +34,3 @@ Thumbs.db
 
 # Arranque local (PIDs y logs)
 .run/
-
-# Configuracion local privada (variantes de .env); la plantilla si se versiona
-.env.*
-!.env.example

@@ -1,0 +1,45 @@
+# Servidor AWS EC2: pedidos-service + whatsapp-service detras de Caddy (HTTPS automatico).
+# Uso (en la VM, dentro de deploy/aws):
+#   cp .env.example .env    # completar valores reales
+#   docker compose up -d
+# Ver MANUAL_DESPLIEGUE_EQUIPO.md, seccion "AWS".
+services:
+  pedidos-service:
+    image: ${PEDIDOS_IMAGE:-ghcr.io/miguelalarcondev/pedidos-service:latest}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: "8083"
+      JAVA_OPTS: "-Xmx400m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k"
+    networks: [web]
+
+  whatsapp-service:
+    image: ${WHATSAPP_IMAGE:-ghcr.io/miguelalarcondev/whatsapp-service:latest}
+    restart: unless-stopped
+    environment:
+      PORT: "8085"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:?Defina INTERNAL_API_KEY en .env}
+    volumes:
+      - whatsapp-data:/data          # sesion de WhatsApp: no se pierde al reiniciar
+    shm_size: "256m"                 # Chromium necesita memoria compartida
+    networks: [web]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      PEDIDOS_HOST: ${PEDIDOS_HOST:?Defina PEDIDOS_HOST en .env}
+      WHATSAPP_HOST: ${WHATSAPP_HOST:?Defina WHATSAPP_HOST en .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [pedidos-service, whatsapp-service]
+    networks: [web]
+
+volumes:
+  whatsapp-data:
+  caddy-data:
+
+networks:
+  web:
